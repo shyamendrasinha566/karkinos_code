@@ -150,6 +150,40 @@ print(f"Recall   : {recall_xgb:.4f}")
 print(f"F1-Score : {f1_xgb:.4f}")
 
 
+# RANDOM FOREST 
+
+
+rf_model = RandomForestClassifier(
+    n_estimators=300,
+    max_depth=10,
+    min_samples_split=5,
+    min_samples_leaf=2,
+    max_features="sqrt",
+    class_weight="balanced",
+    random_state=42,
+    n_jobs=-1
+)
+
+
+rf_model.fit(X_train,y_train)
+y_pred_rf = rf_model.predict(X_test)
+
+
+accuracy_rf = accuracy_score(y_test,y_pred_rf)
+precision_rf= precision_score(y_test,y_pred_rf)
+f1_rf = f1_score(y_test,y_pred_rf)
+recall_rf = recall_score(y_test,y_pred_rf)
+
+
+print("RANDOM FOREST")
+
+print(f"Accuracy : {accuracy_rf * 100:.1f}%")
+print(f"Precision : {precision_rf:.4f}")
+print(f"Recall   : {recall_rf:.4f}")
+print(f"F1-Score : {f1_rf:.4f}")
+
+
+
 
 
 
