@@ -1,1 +1,182 @@
 
+library(TCGAbiolinks)
+library(SummarizedExperiment)
+library(DESeq2)
+library(ggplot2)
+
+# COLORECTAL CANCER GENE EXP DATA (TCGA-COAD)
+
+query <- GDCquery(
+  project = "TCGA-COAD",
+  data.category = "Transcriptome Profiling",
+  data.type = "Gene Expression Quantification",
+  workflow.type = "STAR - Counts",
+  sample.type = "Primary Tumor",
+  access = "open"
+)
+
+# TOTAL NO OF SAMPLES PRESENT 
+
+sample_barcodes <- unique(results$cases)
+
+length(sample_barcodes)
+
+# Select 200 samples
+
+set.seed(42)
+
+selected_samples <- sample(
+  sample_barcodes,
+  size = min(200, length(sample_barcodes))
+)
+
+query <- GDCquery(
+  project = "TCGA-COAD",
+  data.category = "Transcriptome Profiling",
+  data.type = "Gene Expression Quantification",
+  workflow.type = "STAR - Counts",
+  sample.type = "Primary Tumor",
+  access = "open",
+  barcode = selected_samples
+)
+
+# DOWNLOAD THE DATA 
+
+GDCdownload(
+  query = query,
+  method = "api",
+  directory = "GDCdata_COAD",
+  files.per.chunk = 5
+)
+
+coad_data <- GDCprepare(
+  query = query,
+  directory = "GDCdata_COAD",
+  summarizedExperiment = TRUE
+)
+
+coad_data
+
+dim(coad_data)
+
+
+# EXTRACT GENE EXPRESSION COUNT DATA 
+
+count_matrix <- assay(coad_data, "unstranded")
+
+head(count_matrix )
+dim(count_matrix )
+
+# EXTRACT GENE
+
+Gene_IDs <- rownames(count_matrix)
+
+# FILTER LOW QAUILTY GENES 
+
+keep <- rowSums(count_matrix >= 10) >= 10 
+
+filtered_matrix <- count_matrix[keep, ,drop = FALSE]
+
+dim(filtered_matrix)
+
+
+# CREATE METADATA 
+
+metadata <- as.data.frame(colData(coad_data))
+
+metadata <- metadata[colnames(filtered_matrix), , drop = FALSE]
+
+dim(metadata)
+
+colnames(metadata)
+
+
+# CHECK MATCH 
+
+all(colnames(filtered_matrix) == rownames(metadata))
+
+
+# CREATE DESEQ2 OBJECT 
+
+dds <- DESeqDataSetFromMatrix(
+  countData = filtered_matrix,
+  colData = metadata,
+  design = ~ 1
+)
+
+# NORMALIZATION 
+
+dds <- estimateSizeFactors(dds)
+
+normalized_counts <- counts(
+  dds,
+  normalized = TRUE
+)
+
+dim(normalized_counts)
+
+
+# VST (VARINACE STABALIZING TRANSFORMATION)
+
+vsd <- vst(dds,blind = TRUE)
+
+vst_matrix <- assay(vsd)
+
+dim(vst_matrix)
+
+
+# HIGHLY VARIBALE GENES 
+
+# Calculate variance for each gene 
+
+gene_variance <- rowVars(vst_matrix)
+
+# DATAFRAME 
+
+variance_df <- data.frame(
+  Gene = rownames(vst_matrix),
+  variance = gene_variance
+)
+
+variance_df <- variance_df[
+  order(variance_df$variance, decreasing = TRUE),
+]
+
+head(variance_df, 20)
+
+
+# SELECTING TOP 2000 VARIBALE GENES 
+
+top_genes <- head(variance_df$Gene,2000)
+
+# Expression matrix 
+
+variable_gene_matrix <- vst_matrix[
+  top_genes,
+  ,
+  drop = FALSE
+]
+
+dim(variable_gene_matrix)
+
+
+# SAVE THE FILE 
+# EXPRESSION MATRIX 
+
+expression_matrix <- t(variable_gene_matrix)
+
+output_dir <- "C:/Users/Shyamendra Sinha/Desktop/R programming files/R PROGRAM/R OUTPUT FILES"
+
+write.csv(
+  expression_matrix,
+  file = file.path(output_dir, "TCGA_COAD_expression_top2000.csv"),
+  quote = FALSE
+)
+
+# Export sample metadata
+
+saveRDS(
+  metadata,
+  file = file.path(output_dir, "TCGA_COAD_metadata.rds")
+)
+
