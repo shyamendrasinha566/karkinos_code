@@ -12,7 +12,7 @@ from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score, davies_bouldin_score
 
 
-# LOAD THE R PRE-PROCESSED DATA
+# LOAD THE PRE-PROCESSED DATA 
 
 expression_matrix = pd.read_csv(
     "TCGA_COAD_expression_top2000.csv",
@@ -64,12 +64,11 @@ pca_df = pd.DataFrame(
 
 x = pca_result
 
-# KMEANS BASED MODEL 
+# BUILD KMEANS MODEL
 
 silhouette_scores = []
 davies_bouldin_scores = []
 inertia_values = []
-
 
 k_values = range(2, 10)
 
@@ -108,7 +107,6 @@ for k in k_values:
 # EVALUATION DATAFRAME 
 
 evaluation_df = pd.DataFrame({
-
     "K": list(k_values),
     "Silhouette_Score": silhouette_scores,
     "Davies_Bouldin_Index": davies_bouldin_scores,
@@ -117,7 +115,7 @@ evaluation_df = pd.DataFrame({
 
 print(evaluation_df)
 
-# SELECT BEST K 
+# SELECT BEST L
 
 best_silhouette_k = evaluation_df.loc[
     evaluation_df["Silhouette_Score"].idxmax(),
@@ -135,7 +133,7 @@ print("Best K (Davies-Bouldin):", best_davies_k)
 
 optimal_k = best_silhouette_k
 
-# FINAL K MODEL 
+# FINAL KMEANS_MODEL 
 
 Kmeans_model = KMeans(
     n_clusters=optimal_k,
@@ -166,13 +164,14 @@ print(pca_df["Cluster"].value_counts().sort_index())
 
 centroids = pd.DataFrame(
     Kmeans_model.cluster_centers_,
-    columns=["PC1","PC2"]
+    columns=pca_columns
 )
 print("CLUSTER CENTROIDS:")
 
 print(centroids)
 
-# plot visualization 
+
+# plot visualization BETWEEN PC1 AND PC2
 
 plt.figure(figsize=(8,7))
 
@@ -220,7 +219,6 @@ print("MEAN GENE EXPRESSION IN EACH CLUSTER:")
 
 print(cluster_means.head())
  
-
 
 
 
