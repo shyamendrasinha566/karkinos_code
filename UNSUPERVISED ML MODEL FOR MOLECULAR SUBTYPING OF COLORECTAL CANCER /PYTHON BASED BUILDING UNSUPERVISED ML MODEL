@@ -1,1 +1,232 @@
 
+import pandas as pd
+import numpy as np 
+import scanpy as sc
+
+import matplotlib.pyplot as plt 
+import seaborn as sns
+
+from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA 
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score, davies_bouldin_score
+
+
+# LOAD THE R PRE-PROCESSED DATA
+
+expression_matrix = pd.read_csv(
+    "TCGA_COAD_expression_top2000.csv",
+    index_col=0
+)
+
+print("Expression shape:", expression_matrix.shape)
+
+# REMOVE MISSING VALUES 
+
+print("MISSING VALUES:", expression_matrix.isnull().sum().sum())
+
+# REMOVE VAIRNACE WITH ZERO 
+
+expression_matrix = expression_matrix.loc[
+    :, expression_matrix.var(axis=0) > 0
+]
+
+# STANDARDIZATION 
+
+scaler = StandardScaler()
+
+scaled_data = scaler.fit_transform(expression_matrix)
+
+print("Final expression shape:", expression_matrix.shape)
+
+
+# PRNICIPAL COMPONENT ANALYSIS 
+
+pca = PCA(n_components=0.90)
+
+pca_result = pca.fit_transform(scaled_data)
+
+print("Number of principal components:", pca.n_components_)
+
+print("Total explained variance:", pca.explained_variance_ratio_.sum())
+
+# PCA DATAFRAME
+
+pca_columns = [
+    f"PC{i+1}" for i in range(pca.n_components_)
+]
+
+pca_df = pd.DataFrame(
+    pca_result,
+    columns=pca_columns,
+    index=expression_matrix.index
+)
+
+x = pca_result
+
+# KMEANS BASED MODEL 
+
+silhouette_scores = []
+davies_bouldin_scores = []
+inertia_values = []
+
+
+k_values = range(2, 10)
+
+# K-MEANS MODEL
+
+for k in k_values:
+
+    kmeans = KMeans(
+        n_clusters=k,
+        random_state=42,
+        n_init=10
+    )
+
+    labels = kmeans.fit_predict(x)
+
+
+    silhouette = silhouette_score(x, labels)
+
+    davies = davies_bouldin_score(x, labels)
+
+    inertia = kmeans.inertia_
+
+
+    silhouette_scores.append(silhouette)
+    davies_bouldin_scores.append(davies)
+    inertia_values.append(inertia)
+
+    print(
+        f"K = {k} | "
+        f"Silhouette Score = {silhouette:.4f} | "
+        f"Davies-Bouldin Index = {davies:.4f} | "
+        f"Inertia = {inertia:.2f}"
+    )
+
+
+# EVALUATION DATAFRAME 
+
+evaluation_df = pd.DataFrame({
+
+    "K": list(k_values),
+    "Silhouette_Score": silhouette_scores,
+    "Davies_Bouldin_Index": davies_bouldin_scores,
+    "Inertia": inertia_values
+})
+
+print(evaluation_df)
+
+# SELECT BEST K 
+
+best_silhouette_k = evaluation_df.loc[
+    evaluation_df["Silhouette_Score"].idxmax(),
+    "K"
+]
+
+best_davies_k = evaluation_df.loc[
+    evaluation_df["Davies_Bouldin_Index"].idxmin(),
+    "K"
+]
+
+print("Best K (Silhouette):", best_silhouette_k)
+print("Best K (Davies-Bouldin):", best_davies_k)
+
+
+optimal_k = best_silhouette_k
+
+# FINAL K MODEL 
+
+Kmeans_model = KMeans(
+    n_clusters=optimal_k,
+    init="k-means++",
+    n_init=20,
+    max_iter=500,
+    random_state=42
+)
+
+cluster_labels = Kmeans_model.fit_predict(x) 
+
+print("K-means model completed successfully!")
+
+
+# ADD CLUSTER LABELS
+
+pca_df["Cluster"] = cluster_labels
+
+print(pca_df.head())
+
+# CLUSTER DISTRIBUTION
+
+print("CLUSTER DISTRIBUTION:")
+
+print(pca_df["Cluster"].value_counts().sort_index())
+
+# CLUSTER CENTROIDS
+
+centroids = pd.DataFrame(
+    Kmeans_model.cluster_centers_,
+    columns=["PC1","PC2"]
+)
+print("CLUSTER CENTROIDS:")
+
+print(centroids)
+
+# plot visualization 
+
+plt.figure(figsize=(8,7))
+
+sns.scatterplot(
+    data=pca_df,
+    x="PC1",
+    y="PC2",
+    hue="Cluster",
+    palette="Set1",
+    s=60
+)
+
+# Plot centroid positions
+
+plt.scatter(
+    centroids["PC1"],
+    centroids["PC2"],
+    marker="X",
+    s=250,
+    color="black",
+    label="Centroids"
+)
+
+plt.xlabel("PC1")
+plt.ylabel("PC2")
+
+plt.title(" COLORECTAL CANCER K-means Clusters and Centroids")
+
+plt.legend()
+plt.show()
+
+
+# GENE EXPRESSIONS ACROSS THESE CLUSTERS 
+# ADD CLUSTER LEVELS TO EXPRESSION MATRIX 
+
+cluster_expression = expression_matrix.copy()
+
+cluster_expression["cluster"] = cluster_labels
+
+# MEAN EXPRESSION 
+
+cluster_means = cluster_expression.groupby("cluster").mean()
+
+print("MEAN GENE EXPRESSION IN EACH CLUSTER:")
+
+print(cluster_means.head())
+ 
+
+
+
+
+
+
+
+
+
+
