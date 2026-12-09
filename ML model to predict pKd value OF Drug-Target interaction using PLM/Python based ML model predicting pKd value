@@ -1,1 +1,392 @@
 
+import numpy as np
+import pandas as pd 
+
+from rdkit import Chem 
+from rdkit.Chem import Descriptors
+from rdkit.Chem import rdFingerprintGenerator
+from rdkit.ML.Descriptors import MoleculeDescriptors
+
+from rdkit.DataStructs import ConvertToNumpyArray
+
+
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score,mean_squared_error,mean_absolute_error
+
+import xgboost as xgb 
+from xgboost import XGBRFRegressor
+
+import deepchem as dc
+import matplotlib.pyplot as plt 
+
+
+
+df = pd.read_excel("DAVIS_dataset.xlsx", nrows=5000)
+
+print(df.shape)
+print(df.columns)
+
+df = df.rename(columns={"Protein_Sequence" : "Target_protein_sequence"})
+
+# CHECK THE VALIDITY OF THE SMILES 
+
+valid_smiles = []
+invalid_smiles = 0
+
+for smi in df["Drug_SMILES"]:
+
+    mol = Chem.MolFromSmiles(smi)
+
+    if mol is not None:
+
+        valid_smiles.append(True)
+
+    else :
+        valid_smiles.append(False)
+
+        invalid_smiles +=1
+
+
+print("NUMBER OF VALID SMILES:", sum(valid_smiles))
+print("NUMBER OF INVALID SMILES:", invalid_smiles)
+
+
+df = df[valid_smiles].copy()
+
+df = df.dropna().reset_index(drop=True)
+
+
+# MORGAN FINGERPRINT ( DRUG SMILES STRUCTURES)
+
+generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+
+def Morgan_fingerprint(SMILES):
+
+    Fingerprints = []
+
+    for SMI in SMILES:
+
+        mol = Chem.MolFromSmiles(SMI)
+
+        arr = np.zeros((2048,), dtype=np.int8)
+
+        fp = generator.GetFingerprint(mol)
+
+        ConvertToNumpyArray(fp,arr)
+
+        Fingerprints.append(arr)
+
+    return np.array(Fingerprints)
+
+
+# CONVERT TO DATAFRAME 
+
+Morgan_FP = Morgan_fingerprint(df["Drug_SMILES"])
+
+Fp_columns = [f"Morgan_FP_{i+1}" for i in range(2048)]
+
+Fingerprint = pd.DataFrame(Morgan_FP,columns = Fp_columns)
+
+# COMBINE FILE 
+
+Final_df = pd.concat([df.reset_index(drop=True), Fingerprint.reset_index(drop=True)],axis=1)
+
+
+
+# PROTEIN LANGAUGE MODEL (PLM) 
+
+import torch
+from transformers import AutoTokenizer, AutoModel
+import esm 
+
+
+sequences = df["Target_protein_sequence"].astype(str).tolist()
+
+sequences = [
+    "".join(seq.split()).upper()
+    for seq in sequences
+]
+
+print("Total protein sequences:", len(sequences))
+
+
+# LOAD ESM2 
+
+model_name = "facebook/esm2_t6_8M_UR50D"
+
+
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+
+model = AutoModel.from_pretrained(model_name)
+
+model.eval()
+
+# BATCH PROCESSING 
+
+batch_size = 4
+
+all_embeddings = []
+
+for start in range(0, len(sequences), batch_size):
+
+    batch_sequences = sequences[
+        start:start + batch_size
+    ]
+
+    # TOKENIZATION
+
+    inputs = tokenizer(
+        batch_sequences,
+        padding=True,
+        truncation=True,
+        max_length=1024,
+        return_tensors="pt"
+    )
+
+    # GENERATE PLM REPRESENTATIONS
+
+    with torch.inference_mode():
+
+        outputs = model(**inputs)
+
+    # AMINO ACID EMBEDDINGS
+
+    embeddings = outputs.last_hidden_state
+
+    # MEAN POOLING
+
+    protein_embeddings = []
+
+    for i, seq in enumerate(batch_sequences):
+
+        # Extract amino acid embeddings
+        protein = embeddings[i, 1:len(seq)+1, :]
+
+        # Calculate average embedding
+        protein_mean = protein.mean(dim=0)
+
+        protein_embeddings.append(protein_mean)
+
+    # Combine embeddings in current batch
+
+    protein_embeddings = torch.stack(protein_embeddings)
+
+    # CONVERT TO NUMPY AND SAVE
+
+    all_embeddings.append(
+        protein_embeddings.cpu().numpy()
+    )
+
+protein_embeddings = np.concatenate(
+    all_embeddings,
+    axis=0
+)
+
+print("Final embedding shape:", protein_embeddings.shape)
+
+embedding_df = pd.DataFrame(
+    protein_embeddings,
+    columns=[
+        f"PLM_Feature_{i+1}"
+        for i in range(protein_embeddings.shape[1])
+    ]
+)
+
+Final_df = pd.concat(
+    [
+        Final_df.reset_index(drop=True),
+        embedding_df.reset_index(drop=True)
+    ],
+    axis=1
+)
+
+print("Final dataset shape:", Final_df.shape)
+
+print(Final_df.head())
+
+
+
+# DRUG SMILES FEATURES 
+
+SMILES_features = Final_df[[f"Morgan_FP_{i+1}" for i in range(2048)]].values 
+
+# PROTEIN FEATURES 
+
+PROTEIN_features = Final_df[[f"PLM_Feature_{i+1}" for i in range(320) ]].values
+
+
+# SET FEATURE AND TARGET 
+
+# FEATURE 
+X = np.concatenate([SMILES_features,PROTEIN_features], axis=1)
+
+# TARGET 
+y = Final_df["pKd"].values
+
+dataset = dc.data.NumpyDataset(
+    X = X,
+    y=y.reshape(-1,1),
+    ids = Final_df["Drug_SMILES"].astype(str).values
+)
+
+
+# Split your features and labels
+
+splitter = dc.splits.ScaffoldSplitter()
+
+train_dataset, test_dataset = splitter.train_test_split(
+    dataset,
+    frac_train=0.80,
+    frac_test=0.20
+)
+
+X_train = train_dataset.X
+X_test = test_dataset.X
+
+y_train = train_dataset.y
+y_test = test_dataset.y
+
+
+# linear Regression 
+
+lr = LinearRegression()
+lr.fit(X_train,y_train)
+
+y_pred_lr = lr.predict(X_test)
+
+r2_lr = r2_score(y_test,y_pred_lr)
+MSE_lr = mean_squared_error(y_test,y_pred_lr)
+MAE_lr = mean_absolute_error(y_test,y_pred_lr)
+RMSE_lr = np.sqrt(MSE_lr)
+
+
+print(f"R2 SCORE: {r2_lr:.4f}")
+print(f"MSE:      {MSE_lr:.4f}")
+print(f"MAE:      {MAE_lr:.4f}")
+print(f"RMSE:     {RMSE_lr:.4f}")
+
+
+
+# XGBOOST 
+
+xgb = XGBRFRegressor(
+    n_estimators = 100,
+    max_depth = 6,
+    subsample =0.8,
+    colsample_bynode = 0.8,
+    random_state=42,
+    n_jobs=-1
+)
+
+
+xgb.fit(X_train,y_train)
+
+y_pred_xgb = xgb.predict(X_test)
+
+r2_xgb = r2_score(y_test,y_pred_xgb)
+MSE_xgb = mean_squared_error(y_test,y_pred_xgb)
+MAE_xgb = mean_absolute_error(y_test,y_pred_xgb)
+RMSE_xgb = np.sqrt(MSE_xgb)
+
+
+print(f"R2 SCORE: {r2_xgb:.4f}")
+print(f"MSE:      {MSE_xgb:.4f}")
+print(f"MAE:      {MAE_xgb:.4f}")
+print(f"RMSE:     {RMSE_xgb:.4f}")
+
+
+
+# RESIDUAL PLOT 
+# RESIDUAL = ACTUAL PKD - PREDICTED PKD 
+
+residuals = y_test.ravel() - y_pred_xgb
+
+plt.scatter(
+    y_pred_xgb,
+    residuals,
+    alpha = 0.8
+)
+
+plt.axhline(
+    y=0,
+    linestyle="--"
+)
+
+plt.xlabel("Predicted Pkd")
+plt.ylabel("Residuals (Actual pKd - Predicted pKd)")
+plt.title("XGBoost Residual Analysis")
+
+plt.show()
+
+
+
+# HYPERPARAMTER OPTIMIZATION 
+
+from sklearn.model_selection import GroupKFold, RandomizedSearchCV
+
+model = XGBRFRegressor(
+    objective ="reg:squarederror",
+    random_state = 42,
+    n_jobs = -1
+)
+
+param_grid = {
+    "n_estimators": [100, 200, 300, 500],
+
+    "max_depth": [3, 4, 5, 6, 8],
+
+    "learning_rate": [0.01, 0.03, 0.05, 0.1],
+
+    "subsample": [0.7, 0.8, 0.9, 1.0],
+
+    "colsample_bytree": [0.6, 0.8, 1.0]
+}
+
+cv = GroupKFold(n_splits=5)
+
+search = RandomizedSearchCV(
+    estimator=model,
+    param_distributions=param_grid,
+    n_iter=20,
+    scoring="neg_root_mean_squared_error",
+    cv=cv,
+    random_state=42,
+    n_jobs=-1,
+    verbose=1
+)
+
+search.fit(
+
+    X_train,
+
+    y_train.ravel(),
+
+    groups=train_groups
+
+)
+
+
+print("BEST PARAMETERS:")
+print(search.best_params_)
+
+
+print("BEST CV RMSE:")
+print(-search.best_score_)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
