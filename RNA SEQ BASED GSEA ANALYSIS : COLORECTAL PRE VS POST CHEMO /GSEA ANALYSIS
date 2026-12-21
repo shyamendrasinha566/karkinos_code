@@ -1,1 +1,501 @@
 
+library(limma)
+library(edgeR)
+library(TCGAbiolinks)
+library(GEOquery)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(ggplot2)
+
+counts <- read.csv("C:/Users/Shyamendra Sinha/Downloads/GSE183984_ASAN_RNASEQ_raw_counts_ensg.csv/GSE183984_ASAN_RNASEQ_raw_counts_ensg.csv",
+row.names = 1,
+check.names = FALSE
+)
+
+count_matrix <- as.matrix(counts)
+
+dim(count_matrix)
+head(rownames(count_matrix))
+sum(is.na(count_matrix))
+
+# GEO METADATA 
+
+library(GEOquery)
+library(Biobase)
+
+gse <- getGEO(
+  filename = "C:/Users/Shyamendra Sinha/Downloads/GSE183984_series_matrix.txt/GSE183984_series_matrix.txt",
+  getGPL = FALSE
+)
+
+class(gse)
+pData(gse)
+
+set <- gse[[1]]
+
+# EXTRACT SAMPLE INFO
+
+metadata <- pData(gse)
+
+dim(metadata)
+colnames(metadata)
+
+# CREATE COLDATA 
+
+coldata <- as.data.frame(pData(gse))
+
+rownames(coldata)
+dim(coldata)
+
+# ASSIGN COLDATA ROWNAMES 
+
+coldata$Sample_ID <- as.character(coldata$description)
+
+rownames(coldata) <- coldata$Sample_ID
+
+rownames(coldata)
+colnames(count_matrix)
+
+# MATCH SAMPLES IN BOTH COLDATA AND COUNT MATRIX 
+
+all(rownames(coldata) %in% colnames(count_matrix))
+
+
+# Samples present in coldata but absent in count matrix
+
+setdiff(rownames(coldata), colnames(count_matrix))
+
+setdiff(colnames(count_matrix), rownames(coldata))
+
+# RENAME 
+rownames(coldata)[rownames(coldata) == "18R654_15"] <- "18R654_015"
+
+# CHECK SAMPLES IN BOTH COUNT MATRIX AND COLDATA 
+
+sum(rownames(coldata) %in% colnames(count_matrix))
+
+coldata <- coldata[colnames(count_matrix), , drop = FALSE]
+
+identical(rownames(coldata), colnames(count_matrix))
+
+
+# FILTER LOW QUALITY GENES USING EDGER
+
+keep <- filterByExpr(
+  count_matrix,
+  group = coldata$characteristics_ch1.1
+)
+
+count_filter <- count_matrix[keep,,drop = FALSE]
+
+dim(count_filter)
+dim(count_matrix)
+
+table(coldata$characteristics_ch1.1)
+
+# EXTRACT PRE AND POST 
+
+coldata$Group <- NA
+
+coldata$Group[
+  grepl(
+    "time point: pre-treatment",
+    coldata$characteristics_ch1.1,
+    ignore.case = TRUE
+  )
+] <- "PRE"
+
+
+coldata$Group[
+  grepl(
+    "time point: post-treatment",
+    coldata$characteristics_ch1.1,
+    ignore.case = TRUE
+  )
+] <- "POST"
+
+
+# Convert to factor
+
+coldata$Group <- factor(
+  coldata$Group,
+  levels = c("PRE", "POST")
+)
+
+coldata <- coldata[
+  !is.na(coldata$Group),
+  ,
+  drop = FALSE
+]
+
+# DUE TO MIS-ALIGNMENT 
+
+count_filter <- count_filter[
+  ,
+  colnames(count_filter) != "18R670_02",
+  drop = FALSE
+]
+
+coldata <- coldata[
+  rownames(coldata) != "18R670_02",
+  ,
+  drop = FALSE
+]
+
+
+# Create DGEList
+
+dge <- DGEList(
+  counts = count_filter,
+  group = coldata$Group
+)
+
+# Normalize counts
+
+dge <- calcNormFactors(dge)
+
+#  Create design matrix
+
+design <- model.matrix(
+  ~0 + Group,
+  data = coldata
+)
+
+rownames(design) <- rownames(coldata)
+
+colnames(design) <- c("PRE", "POST")
+
+design
+
+dim(dge$counts)
+
+dim(design)
+
+# Apply Voom transformation
+
+v <- voom(
+  dge,
+  design,
+  plot = TRUE
+)
+
+# Fit linear model
+
+fit <- lmFit(v,design)
+
+# DEFINE CONTRAST PRE AND POST 
+
+CONTRAST_MATRIX <- makeContrasts(
+  POST - PRE,
+  levels = design
+)
+  
+fit2 <- contrasts.fit(
+  fit,
+  CONTRAST_MATRIX
+)
+
+# EMPERICAL BYES 
+
+fit2 <- eBayes(fit2)
+
+# RESULTS 
+
+results <- topTable(
+  fit2,
+  coef = 1,
+  number = Inf,
+  adjust.method = "BH",
+  sort.by = "P"
+)
+
+head(results)
+
+
+# SIGNIFICANT GENES 
+
+significant_genes <- results[
+  results$adj.P.Val < 0.05,
+  ,
+  drop = FALSE
+]
+
+dim(significant_genes)
+head(significant_genes)
+
+
+# UPREGULATED & DOWNREGULATED GENES 
+
+upregulated <- results[
+  results$adj.P.Val < 0.05 &
+    results$logFC > 0,
+]
+
+downregulated <- results[
+  !is.na(results$adj.P.Val) &
+    results$adj.P.Val < 0.05 &
+    results$logFC < 0,
+]
+
+
+dim(upregulated)
+dim(downregulated)
+
+# ANNOTATE ENSEMBLE IDS INTO GENE SYMBOL 
+
+results$ENSEMBL <- sub(
+  "\\..*$",
+  "",
+  rownames(results)
+)
+
+# MAP ENSEMBLE IDS
+
+gene_mapping <- bitr(
+  unique(results$ENSEMBL),
+  fromType = "ENSEMBL",
+  toType = c("SYMBOL", "ENTREZID"),
+  OrgDb = org.Hs.eg.db
+)
+
+
+gsea_data <- merge(
+  results,
+  gene_mapping,
+  by = "ENSEMBL"
+)
+
+# REMOVE MISSING VALUES 
+
+gsea_data <- gsea_data %>%
+  filter(
+    !is.na(ENTREZID),
+    !is.na(t)
+  )
+
+
+gsea_data$ENTREZID <- as.character(
+  gsea_data$ENTREZID
+)
+
+sum(duplicated(gsea_data$ENTREZID))
+
+# RANKED GENE LIST 
+
+library(dplyr)
+
+gsea_data_unique <- gsea_data %>%
+  
+  group_by(ENTREZID) %>%
+  
+  slice_max(
+    order_by = abs(t),
+    n = 1,
+    with_ties = FALSE
+  ) %>%
+  
+  ungroup()
+
+gene_list <- gsea_data_unique$t
+
+names(gene_list) <- gsea_data_unique$ENTREZID
+
+gene_list <- sort(
+  gene_list,
+  decreasing = TRUE
+)
+
+
+head(gene_list)
+
+#########################################
+# GENE SET ENRICHMENT ANALYSIS (GSEA)
+
+library(clusterProfiler)
+library(enrichplot)
+
+# BP- BIOLOGICAL PROCESS
+
+gsea_GO <- gseGO(
+  geneList = gene_list,
+  OrgDb = org.Hs.eg.db,
+  keyType = "ENTREZID",
+  ont = "BP",
+  minGSSize = 15,
+  maxGSSize = 500,
+  pvalueCutoff = 0.05,
+  pAdjustMethod = "BH",
+  verbose = FALSE
+)
+
+
+GO_results <- as.data.frame(gsea_GO)
+
+head(GO_results)
+
+dotplot(
+  gsea_GO,
+  showCategory = 20,
+  title = "GO Biological Process GSEA"
+)
+
+
+
+# MF - MOLECULAR FUNCTION 
+
+gsea_GO_MF <- gseGO(
+   geneList = gene_list,
+   OrgDb = org.Hs.eg.db,
+   keyType = "ENTREZID",
+   ont = "MF",
+   minGSSize = 15,
+   maxGSSize = 500,
+   pvalueCutoff = 0.05,
+   pAdjustMethod = "BH",
+   verbose = FALSE
+)
+
+GO_MF_results <- as.data.frame(gsea_GO_MF)
+
+head(GO_MF_results)
+
+
+# KEGG GSEA 
+
+gsea_kegg = gseKEGG(
+  geneList = gene_list,
+  organism = "hsa",
+  keyType = "ncbi-geneid",
+  minGSSize = 15,
+  maxGSSize = 500,
+  pvalueCutoff = 0.05,
+  pAdjustMethod = "BH",
+  verbose = FALSE
+)
+
+
+KEGG_results <- as.data.frame(gsea_kegg)
+
+head(KEGG_results)
+
+dotplot(
+  gsea_kegg,
+  showCategory = 20,
+  title = "KEGG Pathway GSEA"
+)
+
+
+# REACTOMEPA gsea data
+
+library(ReactomePA)
+
+gsea_Reactome = gsePathway(
+  geneList = gene_list,
+  organism = "human",
+  minGSSize = 15,
+  maxGSSize = 500,
+  pvalueCutoff = 0.05,
+  pAdjustMethod = "BH",
+  verbose = FALSE
+)
+
+Reactome_results <- as.data.frame(gsea_Reactome)
+
+head(Reactome_results)
+
+dotplot(
+  gsea_Reactome,
+  showCategory = 20,
+  title = "Reactome Pathway GSEA"
+)
+
+# HALLMARK 
+
+BiocManager::install("msigdbr")
+library(msigdbr)
+
+
+msi_hallmark <- msigdbr(
+  species = "Homo Sapiens",
+  collection = "H"
+)
+
+head(msi_hallmark)
+
+colnames(msi_hallmark)
+
+
+# HALLMARK GENE LIST 
+
+hallmark_list <- msi_hallmark %>%
+  select(gs_name, ncbi_gene) %>%
+  filter(!is.na(ncbi_gene)) %>%
+  distinct()
+
+head(hallmark_list)
+
+hallmark_list$ncbi_gene <- as.character(hallmark_list$ncbi_gene)
+
+GSEA_HALLMARK <- GSEA(
+  geneList = gene_list,
+  TERM2GENE = hallmark_list,
+  minGSSize = 15,
+  maxGSSize = 500,
+  pvalueCutoff = 0.05,
+  pAdjustMethod = "BH",
+  verbose = FALSE
+)
+
+
+hallmark_reuslts <- as.data.frame(GSEA_HALLMARK)
+
+head(hallmark_reuslts)
+
+dotplot(
+  GSEA_HALLMARK,
+  showCategory = 20,
+  title = "Hallmark GSEA"
+)
+
+
+#  BASED ON HALLMARK ENRICHMENT SCORE 
+
+Hallmark_up <- hallmark_reuslts %>%
+  filter(p.adjust < 0.05, NES < 0) %>%
+  arrange(NES)
+
+head(Hallmark_up)
+
+Hallmark_down <- hallmark_reuslts %>%
+  filter(p.adjust < 0.05, NES < 0) %>%
+  arrange(NES)
+
+head(Hallmark_down)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
