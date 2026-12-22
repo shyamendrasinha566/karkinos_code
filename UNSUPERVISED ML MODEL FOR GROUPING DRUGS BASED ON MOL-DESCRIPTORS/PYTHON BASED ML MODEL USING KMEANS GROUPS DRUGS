@@ -1,1 +1,224 @@
 
+import pandas as pd
+import numpy as np 
+
+import matplotlib.pyplot as plt 
+import seaborn as sns
+
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+from rdkit.DataStructs import ConvertToNumpyArray
+from rdkit.Chem import rdMolDescriptors
+from rdkit.Chem import Lipinski
+from rdkit.ML.Descriptors import MoleculeDescriptors
+
+
+# LOAD THE FILE 
+
+df = pd.read_csv("approved_drugs_clean.csv")
+
+print(df.head())
+
+# Remove missing SMILES
+
+df = df.dropna(subset=["SMILES"]).copy()
+
+# VALIDITY OF SMILES 
+
+valid_smiles = []
+invalid_smiles = 0
+
+for smi in df["SMILES"]:
+
+    mol = Chem.MolFromSmiles(smi)
+
+    if mol is not None:
+
+        valid_smiles.append(True)
+
+    else:
+
+        valid_smiles.append(False)
+
+        invalid_smiles += 1
+
+
+df = df[valid_smiles].reset_index(drop=True)
+
+print("Invalid SMILES:", invalid_smiles)
+
+# RDKIT DESCRIPTORS 
+
+descriptor_names = [ X[0] for X in Descriptors._descList]
+
+calculator = MoleculeDescriptors.MolecularDescriptorCalculator(descriptor_names)
+
+def RDkit_descriptors(SMILES):
+
+    molecular_descriptors = []
+
+    for SMI in SMILES:
+
+        mol = Chem.MolFromSmiles(SMI)
+
+        descriptor = calculator.CalcDescriptors(mol)
+
+        molecular_descriptors.append(descriptor)
+
+    return molecular_descriptors
+
+
+Mol_descriptors = RDkit_descriptors(df["SMILES"])
+
+# CONVERT DESCRIPTORS INTO DATAFRAME 
+
+descriptors_df = pd.DataFrame(Mol_descriptors,columns=descriptor_names)
+
+df_final = pd.concat([df,descriptors_df], axis=1)
+
+print(df_final.head())
+
+
+
+descriptor_columns = descriptors_df.columns.tolist()
+
+X = df_final[descriptor_columns].copy()
+
+# Infinite values 
+
+X = X.replace([np.inf, -np.inf], np.nan)
+
+# Check missing values before removal
+print("Missing values before:", X.isnull().sum().sum())
+
+# Remove rows containing at least one missing value
+X = X.dropna(axis=0)
+
+# Check missing values after removal
+print("Missing values after:", X.isnull().sum().sum())
+
+print(X.shape)
+
+# SCALING OF DATA 
+
+from sklearn.feature_selection import VarianceThreshold
+
+from sklearn.preprocessing import StandardScaler
+
+scaler = StandardScaler()
+
+X_scaled = scaler.fit_transform(X)
+
+print("scaled_data", X_scaled.shape)
+
+# ELBOW METHOD 
+
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+wcss = []
+
+for k in range(1,11):
+
+    kmeans = KMeans(
+        n_clusters=k, 
+        random_state=42,
+        n_init = 10
+    )
+
+    kmeans.fit(X_scaled)
+
+    wcss.append(kmeans.inertia_)
+
+# PLOT 
+
+plt.figure(figsize=(8, 5))
+
+plt.plot(
+    range(1, 11),
+    wcss,
+    marker="o"
+)
+
+plt.xlabel("Number of Clusters (K)")
+plt.ylabel("WCSS (Inertia)")
+
+plt.title("Elbow Method for Optimal K")
+
+plt.xticks(range(1, 11))
+
+plt.grid(True)
+
+plt.show()
+
+# FROM THE ELBOW PLOT 
+# OPTIMAL K 
+
+optimal_K = 3
+
+kmeans = KMeans(
+    n_clusters = optimal_K,
+    random_state = 42,
+    n_init = 20
+)
+
+clusters = kmeans.fit_predict(X_scaled)
+
+df_final = df_final.loc[X.index].copy()
+
+df_final["Cluster"] = clusters
+
+print(df_final[["SMILES", "Cluster"]].head(10))
+
+
+
+
+
+# SILHOUETTE SCORE 
+
+sil_score = silhouette_score(X_scaled,clusters)
+
+print("Silhouette Score:", sil_score)
+
+# SILHOUETTE SCORE FOR DIFFERENT K VALUES 
+
+silhouette_scores = []
+
+for k in range(2,6):
+
+    kmeans = KMeans(
+        n_clusters=k,
+        random_state=42,
+        n_init=20
+    )
+
+    labels = kmeans.fit_predict(X_scaled)
+
+    sill_score = silhouette_score(X_scaled,labels)
+
+    silhouette_scores.append(sill_score)
+
+    print(f"K = {k}, Silhouette Score = {sill_score:.4f}")
+
+# FROM THIS OPTIMAL K VALUE IS 2
+
+FINAL_K = 2
+
+final_kmeans = KMeans(
+    n_clusters=2,
+    random_state=42,
+    n_init=20
+)
+
+final_cluster = final_kmeans.fit_predict(X_scaled)
+
+df_final = df_final.loc[X.index].copy()
+
+df_final["final_cluster"] = final_cluster 
+
+final_score = silhouette_score(
+    X_scaled,
+    final_cluster
+)
+
+print("Final Silhouette Score:", final_score)
