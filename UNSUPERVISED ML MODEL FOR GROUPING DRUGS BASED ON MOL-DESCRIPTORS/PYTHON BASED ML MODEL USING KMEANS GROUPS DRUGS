@@ -222,3 +222,64 @@ final_score = silhouette_score(
 )
 
 print("Final Silhouette Score:", final_score)
+
+# PRINCIPAL COMPONENT ANALYSIS 
+
+from sklearn.decomposition import PCA
+
+pca = PCA(n_components=2)
+
+X_pca = pca.fit_transform(X_scaled)
+
+pca_df = pd.DataFrame(
+    X_pca,
+    columns=["PC1","PC2"]
+)
+
+pca_df["Cluster"] = final_cluster
+
+plt.figure(figsize=(10,9))
+
+sns.scatterplot(
+    data=pca_df,
+    x="PC1",
+    y="PC2",
+    hue="Cluster",     
+    palette="Set1",
+    s=65,
+    alpha=0.8
+)
+
+plt.title("K-Means Clustering(K=2)")
+plt.xlabel("PC1")
+plt.ylabel("PC2")
+plt.legend(title="Cluster")
+plt.grid(alpha=0.3)
+plt.show()
+
+
+print("EXPAINED VARINACE", pca.explained_variance_ratio_)
+
+print("Total variance explained:", sum(pca.explained_variance_ratio_))
+
+
+# TO STUDY IMPORTANT MOLECULAR DESCRIPTORS OF CLUSTERS 
+
+important_descriptors = [
+    "MolWt",
+    "MolLogP",
+    "TPSA",
+    "NumHDonors",
+    "NumHAcceptors",
+    "NumRotatableBonds",
+    "RingCount",
+    "HeavyAtomCount"
+]
+
+cluster_profile = df_final.groupby("final_cluster")[
+    important_descriptors
+].mean()
+
+print(cluster_profile)
+
+
