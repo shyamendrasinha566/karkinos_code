@@ -7,9 +7,7 @@ import seaborn as sns
 
 from rdkit import Chem
 from rdkit.Chem import Descriptors
-from rdkit.DataStructs import ConvertToNumpyArray
 from rdkit.Chem import rdMolDescriptors
-from rdkit.Chem import Lipinski
 from rdkit.ML.Descriptors import MoleculeDescriptors
 
 
@@ -19,7 +17,7 @@ df = pd.read_csv("approved_drugs_clean.csv")
 
 print(df.head())
 
-# Remove missing SMILES
+# REMOVE MISSING SMILES
 
 df = df.dropna(subset=["SMILES"]).copy()
 
@@ -79,7 +77,6 @@ df_final = pd.concat([df,descriptors_df], axis=1)
 print(df_final.head())
 
 
-
 descriptor_columns = descriptors_df.columns.tolist()
 
 X = df_final[descriptor_columns].copy()
@@ -88,13 +85,12 @@ X = df_final[descriptor_columns].copy()
 
 X = X.replace([np.inf, -np.inf], np.nan)
 
-# Check missing values before removal
+# REMOVE MISSING VALUES 
+
 print("Missing values before:", X.isnull().sum().sum())
 
-# Remove rows containing at least one missing value
 X = X.dropna(axis=0)
 
-# Check missing values after removal
 print("Missing values after:", X.isnull().sum().sum())
 
 print(X.shape)
@@ -168,11 +164,7 @@ df_final = df_final.loc[X.index].copy()
 
 df_final["Cluster"] = clusters
 
-print(df_final[["SMILES", "Cluster"]].head(10))
-
-
-
-
+print(df_final[["SMILES", "Cluster"]].head(10)) 
 
 # SILHOUETTE SCORE 
 
